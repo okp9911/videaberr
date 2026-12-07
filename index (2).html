@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spectral Tunnel</title>
+<meta name="claude:search" content="A video and photo tool: upload a clip or image and it applies a spectral tunnel effect — rainbow zoom-blur rays from the center to the edges with a clean center, glow and grain. Similar to a prismatic lens effect; download the result as video or PNG.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.0.16/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.0.16/600.css">
+<style>
+/* VOICE: same family as FAMUFEST Photo Lens: quiet dark studio, picture first
+   IDEA: a lens viewer with a floating control panel
+   PICTURE: the processed frame, centred, full height
+   COLOUR/TYPE: #0e0e0d ground, warm grey #e5e4df accent, red only while recording; Helvetica Neue
+   LAYOUT: toolbar across the top, effect panel floating right, frame centred in what's left */
+html,body{margin:0;height:100%;overflow:hidden;background:#0e0e0d;-webkit-user-select:none;user-select:none;color:#ecebe6;font:13px/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#out{position:fixed;display:none;touch-action:none;cursor:crosshair}
+#empty{position:fixed;display:flex;align-items:center;justify-content:center;color:#6b6a64;font:500 20px "Helvetica Neue",Helvetica,Arial,sans-serif;cursor:pointer;background:#E5E4DF}
+#bar{position:fixed;z-index:5;top:12px;left:12px;right:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#bar select,#bar button,#bar label.btn{font:inherit;color:#ecebe6;background:rgba(30,30,28,.88);border:1px solid #3a3a36;border-radius:7px;padding:7px 10px;cursor:pointer}
+#bar button.rec{background:#ff4b2b;border-color:#ff4b2b;color:#fff;font-weight:600}
+#bar button:disabled{opacity:.5;cursor:default}
+#bar .msg{color:#b8b6ad;padding:0 4px}
+:focus-visible{outline:2px solid #e5e4df;outline-offset:1px}
+#panel{position:fixed;z-index:5;right:12px;top:64px;bottom:12px;width:250px;overflow:auto;padding:12px 14px;background:rgba(24,24,22,.92);border:1px solid #3a3a36;border-radius:10px;font:12px/1.3 "Helvetica Neue",Helvetica,Arial,sans-serif;box-sizing:border-box}
+#panel h3{margin:14px 0 6px;font-size:12px;font-weight:600;letter-spacing:.02em;color:#b8b6ad;text-transform:uppercase}
+#panel h3:first-child{margin-top:0}
+#panel .row{margin:9px 0}
+#panel .lab{display:flex;justify-content:space-between;color:#d6d4cc;margin-bottom:4px}
+#panel .lab output{color:#8f8d85;font-variant-numeric:tabular-nums}
+#panel input[type=range]{width:100%;accent-color:#e5e4df;margin:0}
+#panel .btns{display:flex;gap:6px;margin-top:12px}
+#panel button{flex:1;font:inherit;color:#ecebe6;background:#2a2a27;border:1px solid #3a3a36;border-radius:7px;padding:6px 8px;cursor:pointer}
+#panel .hint{color:#8f8d85;margin-top:12px;font-size:11px;line-height:1.45}
+#seekbar{position:fixed;z-index:4;display:none;align-items:center;gap:8px;font-variant-numeric:tabular-nums;color:#8f8d85;font-size:11px}
+#seekbar input{flex:1;accent-color:#e5e4df}
+#prog{position:fixed;z-index:6;left:0;top:0;height:2px;width:0;background:#ff4b2b}
+#drop{position:fixed;inset:0;z-index:9;display:none;align-items:center;justify-content:center;background:rgba(14,14,13,.8);color:#ecebe6;font:500 22px "Helvetica Neue",Helvetica,Arial,sans-serif;border:3px dashed #e5e4df;box-sizing:border-box}
+#drop.on{display:flex}
+input[type=file]{display:none}
+@media(max-width:900px){#panel{top:auto;left:12px;right:12px;width:auto;max-height:42vh}}
+</style>
+</head>
+<body>
+<canvas id="out" aria-label="Video or photo with the spectral tunnel effect: click to set the tunnel centre"></canvas>
+<div id="empty" role="button" tabindex="0">Upload or drop a video or photo</div>
+<div id="drop">Drop the video or photo here</div>
+<div id="prog"></div>
+<div id="bar">
+  <label class="btn" for="file">⬆ Upload video / photo</label><input type="file" id="file" accept="video/*,image/*">
+  <span id="vidCtl" style="display:none;gap:6px"><button id="pp" aria-label="Play or pause">❚❚ Pause</button><button id="mute" aria-label="Sound on or off">🔇 Sound off</button></span>
+  <select id="preset" aria-label="Preset"><option value="">Preset…</option></select>
+  <button id="exp">● Record video</button>
+  <span class="msg" id="msg"></span>
+</div>
+<div id="seekbar"><span id="tm">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position"></div>
+<div id="panel">
+  <h3>Tunnel</h3><div id="g1"></div>
+  <h3>Spectrum</h3><div id="g2"></div>
+  <h3>Light &amp; film</h3><div id="g3"></div>
+  <h3>Motion</h3><div id="g4"></div>
+  <div class="btns"><button id="reset">Reset</button></div>
+  <div class="hint">Click the frame to set the tunnel centre.<br>Drop or paste a video or photo anywhere.<br>Video: Record plays the whole clip once in real time and saves it with sound — don't switch tabs.</div>
+</div>
+<video id="vid" playsinline loop hidden></video>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const out=$('#out'),octx=out.getContext('2d'),vid=$('#vid');
+const glc=document.createElement('canvas');
+const gl=glc.getContext('webgl',{premultipliedAlpha:false,preserveDrawingBuffer:true});
+const bc=document.createElement('canvas'),bx=bc.getContext('2d');
+
+const PARAMS=[
+ ['g1','k','Amount',0,95,1,45,'%'],['g1','clear','Clean center',0,100,1,22,'%'],['g1','soft','Transition softness',1,150,1,55,'%'],
+ ['g1','tail','Preserve subject',0,100,1,35,'%'],['g1','cx','Center X',0,100,1,50,'%'],['g1','cy','Center Y',0,100,1,50,'%'],
+ ['g2','disp','Rainbow',0,100,1,90,'%'],['g2','spread','Spectrum width',10,200,1,90,'%'],['g2','hue','Hue shift',0,100,1,62,''],['g2','sat','Saturation',0,300,1,170,'%'],
+ ['g3','haze','Edge haze',0,100,1,30,'%'],['g3','bloom','Bloom',0,100,1,20,'%'],['g3','grain','Grain',0,100,1,22,'%'],['g3','bw','Source B&W',0,100,1,0,'%'],
+ ['g4','pulse','Strength pulse',0,100,1,0,'%'],['g4','speed','Pulse speed',5,300,1,60,'%'],['g4','drift','Hue drift',0,100,1,0,'%']];
+const S={};
+for(const[g,k,l,mn,mx,st,v,u]of PARAMS){S[k]=v;
+  $('#'+g).insertAdjacentHTML('beforeend',`<div class="row"><div class="lab"><label for="p_${k}">${l}</label><output id="o_${k}">${v}${u}</output></div><input type="range" id="p_${k}" min="${mn}" max="${mx}" step="${st}" value="${v}"></div>`);
+  $('#p_'+k).addEventListener('input',e=>{S[k]=+e.target.value;$('#o_'+k).textContent=S[k]+u;remember();if(isImg)draw()})}
+const PRE={
+ 'Poster look':{tail:35,k:45,clear:22,soft:55,disp:90,spread:90,hue:62,sat:170,haze:30,bloom:20,grain:22,bw:0},
+ 'B&W portrait':{tail:20,k:55,clear:30,soft:70,disp:100,spread:110,hue:55,sat:220,haze:15,bloom:15,grain:45,bw:100},
+ 'Soft':{tail:50,k:25,clear:35,soft:80,disp:60,spread:70,hue:62,sat:130,haze:35,bloom:25,grain:12,bw:0},
+ 'Burst':{tail:10,k:85,clear:8,soft:40,disp:100,spread:150,hue:70,sat:240,haze:20,bloom:35,grain:25,bw:0},
+ 'No effect':{k:0,haze:0,bloom:0,grain:0,bw:0}};
+$('#preset').insertAdjacentHTML('beforeend',Object.keys(PRE).map(n=>`<option>${n}</option>`).join(''));
+$('#preset').onchange=e=>{const n=e.target.value;if(n)setAll(PRE[n]);e.target.value=''};
+$('#reset').onclick=()=>setAll(Object.assign({cx:50,cy:50,pulse:0,speed:60,drift:0},PRE['Poster look']));
+function setAll(o){for(const k in o)if(k in S){S[k]=o[k];$('#p_'+k).value=o[k];const u=PARAMS.find(p=>p[1]===k)[7];$('#o_'+k).textContent=o[k]+u}remember();if(isImg)draw()}
+function remember(){try{localStorage.setItem('tunnel-params',JSON.stringify(S))}catch(e){}}
+try{const s=JSON.parse(localStorage.getItem('tunnel-params')||'null');if(s)setAll(s)}catch(e){}
+
+/* ---- shader ---- */
+let U={},tex;
+(function(){if(!gl){msg('WebGL is not available in this browser');return}
+ const vs=`attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0,1);}`;
+ const fs=`precision highp float;varying vec2 v;uniform sampler2D T;uniform vec2 C,A;uniform float K,D,R0,S,SAT,HUE,SPR,HAZE,GR,BW,SEED,TL;
+ vec3 hue(float h){return clamp(abs(mod(h*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);}
+ vec3 src(vec2 q){vec3 c=texture2D(T,q).rgb;float l=dot(c,vec3(.299,.587,.114));return mix(c,vec3(l),BW);}
+ float rnd(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+ void main(){vec2 d=v-C;float r=length(d*A)*1.41421;float m=smoothstep(R0,R0+S,r);float k=K*m;
+  vec3 col;
+  if(k<.0005){col=src(v);}else{
+   float j=rnd(gl_FragCoord.xy+SEED);vec3 acc=vec3(0.);vec3 ws=vec3(0.);
+   for(int i=0;i<64;i++){float s=(float(i)+j)/64.;vec2 q=C+d*(1.-s*k);
+     vec3 w=mix(vec3(1.),hue(fract(HUE-s*SPR)),D)+.0001;w*=exp(-s*TL);acc+=src(q)*w;ws+=w;}
+   col=acc/ws;float l=dot(col,vec3(.299,.587,.114));col=mix(vec3(l),col,1.+(SAT-1.)*m);}
+  col=mix(col,vec3(1.),HAZE*m*m*.6);
+  col+=(rnd(gl_FragCoord.xy*1.37+SEED*3.1)-.5)*GR*.22;
+  gl_FragColor=vec4(clamp(col,0.,1.),1.);}`;
+ const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(o));return o};
+ const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
+ gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+ const l=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0);
+ tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+ for(const[a,b]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,a,b);
+ gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+ for(const n of['T','C','A','K','D','R0','S','SAT','HUE','SPR','HAZE','GR','BW','SEED','TL'])U[n]=gl.getUniformLocation(pr,n)})();
+
+let srcEl=null,isImg=false,W=0,H=0,frame=0;
+function setSize(w,h){const mx=2160,sc=Math.min(1,mx/Math.max(w,h));W=Math.round(w*sc/2)*2;H=Math.round(h*sc/2)*2;
+  for(const c of[out,glc])c.width=W,c.height=H;bc.width=Math.round(W/4);bc.height=Math.round(H/4)}
+function draw(tsec){
+  if(!srcEl||!gl)return;const t=tsec??(isImg?0:vid.currentTime);
+  const pul=S.pulse/100*Math.sin(t*S.speed/100*2*Math.PI);
+  const k=Math.max(0,Math.min(.95,S.k/100*(1+pul)));
+  gl.viewport(0,0,W,H);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,srcEl);
+  const mx=Math.max(W,H);gl.uniform2f(U.C,S.cx/100,1-S.cy/100);gl.uniform2f(U.A,W/mx,H/mx);
+  gl.uniform1f(U.K,k);gl.uniform1f(U.D,S.disp/100);gl.uniform1f(U.R0,S.clear/100);gl.uniform1f(U.S,Math.max(.01,S.soft/100));
+  gl.uniform1f(U.SAT,S.sat/100);gl.uniform1f(U.HUE,(S.hue/100+t*S.drift/100*.15)%1);gl.uniform1f(U.SPR,S.spread/100);
+  gl.uniform1f(U.HAZE,S.haze/100);gl.uniform1f(U.GR,S.grain/100);gl.uniform1f(U.BW,S.bw/100);gl.uniform1f(U.TL,S.tail/100*6);gl.uniform1f(U.SEED,(frame++%97)*1.7);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  octx.globalCompositeOperation='copy';octx.drawImage(glc,0,0);
+  if(S.bloom>0){bx.filter='blur('+Math.round(bc.width/40)+'px)';bx.clearRect(0,0,bc.width,bc.height);bx.drawImage(glc,0,0,bc.width,bc.height);bx.filter='none';
+    octx.globalCompositeOperation='screen';octx.globalAlpha=S.bloom/100*.8;octx.drawImage(bc,0,0,W,H);octx.globalAlpha=1}
+  octx.globalCompositeOperation='source-over'}
+
+/* ---- loading ---- */
+function msg(s){$('#msg').textContent=s}
+function layout(){const top=56,wide=innerWidth>900,vw=innerWidth-(wide?280:0),vh=innerHeight-top-(wide?0:innerHeight*.42+12)-(isImg||!srcEl?0:28),m=16;
+  const fw=W||1080,fh=H||1350,k=Math.min((vw-m*2)/fw,(vh-m*2)/fh),w=Math.round(fw*k),h=Math.round(fh*k),l=Math.round((vw-w)/2),t=Math.round(top+(vh-h)/2);
+  for(const el of[out,$('#empty')])Object.assign(el.style,{width:w+'px',height:h+'px',left:l+'px',top:t+'px'});
+  Object.assign($('#seekbar').style,{left:l+'px',width:w+'px',top:(t+h+8)+'px'})}
+addEventListener('resize',layout);
+function show(){$('#empty').style.display='none';out.style.display='block';layout()}
+async function load(f){if(!f)return;const url=URL.createObjectURL(f);
+  if(f.type.startsWith('image/')){const im=new Image();im.onload=()=>{isImg=true;srcEl=im;vid.pause();setSize(im.naturalWidth,im.naturalHeight);show();$('#seekbar').style.display='none';$('#vidCtl').style.display='none';draw();msg(im.naturalWidth+'×'+im.naturalHeight);expLabel()};im.src=url;return}
+  isImg=false;vid.src=url;vid.muted=true;$('#mute').textContent='🔇 Sound off';$('#pp').textContent='❚❚ Pause';
+  vid.onloadedmetadata=()=>{setSize(vid.videoWidth,vid.videoHeight);srcEl=vid;show();$('#seekbar').style.display='flex';$('#vidCtl').style.display='inline-flex';layout();vid.play().catch(()=>{});
+    msg(vid.videoWidth+'×'+vid.videoHeight+' · '+vid.duration.toFixed(1)+' s');expLabel();loop()};
+  vid.onerror=()=>msg('Your browser cannot open this video format. Try MP4 (H.264).')}
+$('#file').onchange=e=>load(e.target.files[0]);
+$('#empty').onclick=()=>$('#file').click();
+$('#empty').onkeydown=e=>{if(e.key==='Enter'||e.key===' ')$('#file').click()};
+let dragN=0;
+addEventListener('dragenter',e=>{e.preventDefault();dragN++;$('#drop').classList.add('on')});
+addEventListener('dragleave',()=>{dragN=Math.max(0,dragN-1);if(!dragN)$('#drop').classList.remove('on')});
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();dragN=0;$('#drop').classList.remove('on');const f=e.dataTransfer&&e.dataTransfer.files[0];if(f)load(f)});
+addEventListener('paste',e=>{const it=[...((e.clipboardData||{}).items||[])].find(i=>/^(image|video)\//.test(i.type));if(it)load(it.getAsFile())});
+out.addEventListener('click',e=>{const r=out.getBoundingClientRect();setAll({cx:Math.round((e.clientX-r.left)/r.width*100),cy:Math.round((e.clientY-r.top)/r.height*100)})});
+
+/* ---- playback ---- */
+let looping=false,recording=false;
+function fmt(s){s=Math.max(0,s||0);return Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')}
+function loop(){if(looping)return;looping=true;
+  const step=()=>{if(isImg){looping=false;return}
+    if(!recording)draw();
+    if(vid.duration){$('#seek').value=vid.currentTime/vid.duration*1000;$('#tm').textContent=fmt(vid.currentTime)}
+    vid.requestVideoFrameCallback?vid.requestVideoFrameCallback(step):requestAnimationFrame(step)};
+  step();
+  // keep live while paused (param changes)
+  const idle=()=>{if(!isImg&&vid.paused&&!recording)draw();requestAnimationFrame(idle)};requestAnimationFrame(idle)}
+$('#pp').onclick=()=>{if(vid.paused){vid.play();$('#pp').textContent='❚❚ Pause'}else{vid.pause();$('#pp').textContent='▶ Play'}};
+addEventListener('keydown',e=>{if(e.code==='Space'&&!isImg&&srcEl&&!/INPUT|SELECT|BUTTON/.test(document.activeElement.tagName)){e.preventDefault();$('#pp').click()}});
+$('#seek').oninput=e=>{if(vid.duration)vid.currentTime=e.target.value/1000*vid.duration};
+$('#mute').onclick=()=>{vid.muted=!vid.muted;$('#mute').textContent=vid.muted?'🔇 Sound off':'🔊 Sound on'};
+
+/* ---- export ---- */
+function expLabel(){$('#exp').textContent=isImg?'PNG full size':srcEl?'● Record video ('+Math.round(vid.duration||0)+' s)':'● Record video'}
+let DL=null;try{if(window.claude&&window.claude.use)window.claude.use('downloads').then(d=>{DL=d}).catch(()=>{})}catch(e){}
+async function save(blob,name){
+  if(!DL){const a=document.createElement('a'),u=URL.createObjectURL(blob);a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);msg('Saved: '+name);return}
+  try{await DL.save({filename:name,data:blob});msg('Saved: '+name)}catch(e){msg(e&&e.code==='declined'?'Save cancelled':'Could not save ('+(e&&e.code||'error')+')')}}
+let actx=null,adest=null;
+$('#exp').onclick=async()=>{
+  if(!srcEl)return msg('Upload a file first');
+  if(isImg){draw();msg('Rendering PNG…');out.toBlob(b=>save(b,'tunnel.png'),'image/png');return}
+  if(recording||!window.MediaRecorder)return;
+  recording=true;$('#exp').classList.add('rec');$('#exp').textContent='● REC';$('#prog').style.width='0';
+  const types=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const mime=types.find(m=>MediaRecorder.isTypeSupported(m))||'';
+  const fps=30;const vs=out.captureStream(fps);const tracks=[...vs.getVideoTracks()];
+  try{if(!actx){actx=new AudioContext();const srcN=actx.createMediaElementSource(vid);adest=actx.createMediaStreamDestination();srcN.connect(adest);srcN.connect(actx.destination)}
+    await actx.resume();tracks.push(...adest.stream.getAudioTracks())}catch(e){}
+  const mr=new MediaRecorder(new MediaStream(tracks),{mimeType:mime,videoBitsPerSecond:Math.round(W*H*fps*0.25)});const ch=[];
+  mr.ondataavailable=e=>e.data.size&&ch.push(e.data);const done=new Promise(r=>mr.onstop=r);
+  const wasMuted=vid.muted;vid.loop=false;vid.muted=false;if(actx)actx.destination&&0;
+  vid.pause();vid.currentTime=0;await new Promise(r=>vid.onseeked=r);vid.onseeked=null;
+  msg('Recording in real time… do not switch tabs');
+  mr.start(200);
+  const tick=()=>{if(!recording)return;draw();$('#prog').style.width=(vid.currentTime/vid.duration*100)+'%';
+    if(vid.ended||vid.currentTime>=vid.duration-0.01){finish();return}
+    vid.requestVideoFrameCallback?vid.requestVideoFrameCallback(tick):requestAnimationFrame(tick)};
+  let fin=false;const finish=async()=>{if(fin)return;fin=true;await new Promise(r=>setTimeout(r,150));mr.stop();await done;recording=false;
+    vid.loop=true;vid.muted=wasMuted;$('#exp').classList.remove('rec');expLabel();$('#prog').style.width='0';
+    await save(new Blob(ch,{type:mime||'video/webm'}),'tunnel.'+(mime.includes('mp4')?'mp4':'webm'));vid.play()};
+  vid.onended=finish;
+  await vid.play();tick()};
+layout();
+}
+</script>
+</body>
+</html>
